@@ -18,6 +18,8 @@
 #include <type_traits>
 #include <random>
 #include <cstdio>
+#include <span>
+#include <limits>
 
 DEFINE_COM_INTERFACE("9a6f6549-d4b1-45ea-8794-8503d190d3d1",
                      IMTLMinLODClampable)
@@ -506,6 +508,41 @@ struct SharedResourceData {
   } desc;
   D3DKMT_HANDLE mutex_handle;
 };
+
+// The caller owns resource; global is borrowed and must not be closed with CloseHandle.
+inline HRESULT
+CreateSharedAllocation(
+    D3DKMT_HANDLE device, std::span<const std::byte> metadata, bool nt_handle, D3DKMT_HANDLE &resource,
+    D3DKMT_HANDLE &global
+) {
+  if (!(device & 0xc0000000) || metadata.size() > std::numeric_limits<UINT>::max())
+    return E_FAIL;
+  D3DKMT_CREATEALLOCATION create = {};
+  create.hDevice = device;
+  create.pPrivateRuntimeData = metadata.data();
+  create.PrivateRuntimeDataSize = static_cast<UINT>(metadata.size());
+  create.Flags.StandardAllocation = 1;
+  create.NumAllocations = 1;
+  D3DDDI_ALLOCATIONINFO2 allocation = {};
+  create.pAllocationInfo2 = &allocation;
+  D3DKMT_CREATESTANDARDALLOCATION standard = {};
+  create.pStandardAllocation = &standard;
+  standard.Type = D3DKMT_STANDARDALLOCATIONTYPE_EXISTINGHEAP;
+  create.Flags.ExistingSysMem = 1;
+  D3DDDI_ALLOCATIONINFO system_memory = {};
+  allocation.pSystemMem = &system_memory;
+  create.Flags.CreateResource = 1;
+  create.Flags.CreateShared = 1;
+  create.Flags.NtSecuritySharing = nt_handle;
+  auto status = D3DKMTCreateAllocation2(&create);
+  if (status) {
+    ERR("Shared resource allocation failed: ", str::format("0x", std::hex, status));
+    return E_FAIL;
+  }
+  resource = create.hResource;
+  global = create.hGlobalShare;
+  return S_OK;
+}
 
 inline void MakeUniqueSharedName(char (&out)[54]) {
     std::random_device rd;

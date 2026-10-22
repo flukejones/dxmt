@@ -382,35 +382,17 @@ CreateSharedConstantBuffer(
     allocation->updateContents(0, initial->pSysMem, desc.ByteWidth);
   buffer->rename(std::move(allocation));
 
-  D3DKMT_CREATEALLOCATION create = {};
-  create.hDevice = device->GetLocalD3DKMT();
-  create.pPrivateRuntimeData = &data;
-  create.PrivateRuntimeDataSize = sizeof(data);
-  create.Flags.StandardAllocation = 1;
-  create.NumAllocations = 1;
-  D3DDDI_ALLOCATIONINFO2 allocation_info = {};
-  create.pAllocationInfo2 = &allocation_info;
-  D3DKMT_CREATESTANDARDALLOCATION standard = {};
-  create.pStandardAllocation = &standard;
-  standard.Type = D3DKMT_STANDARDALLOCATIONTYPE_EXISTINGHEAP;
-  create.Flags.ExistingSysMem = 1;
-  D3DDDI_ALLOCATIONINFO system_memory = {};
-  allocation_info.pSystemMem = &system_memory;
-  create.Flags.CreateResource = 1;
-  create.Flags.CreateShared = 1;
-  auto status = D3DKMTCreateAllocation2(&create);
-  if (status) {
-    ERR("Shared buffer allocation failed: ", str::format("0x", std::hex, status));
-    return E_FAIL;
-  }
+  D3DKMT_HANDLE resource = 0, global = 0;
+  auto status =
+      CreateSharedAllocation(device->GetLocalD3DKMT(), std::as_bytes(std::span{&data, 1}), false, resource, global);
+  if (FAILED(status))
+    return status;
   try {
-    *output = reinterpret_cast<ID3D11Buffer *>(
-        ref(new D3D11Buffer(desc, std::move(buffer), create.hResource, create.hGlobalShare, device))
-    );
+    *output = reinterpret_cast<ID3D11Buffer *>(ref(new D3D11Buffer(desc, std::move(buffer), resource, global, device)));
   } catch (...) {
     D3DKMT_DESTROYALLOCATION destroy = {};
     destroy.hDevice = device->GetLocalD3DKMT();
-    destroy.hResource = create.hResource;
+    destroy.hResource = resource;
     D3DKMTDestroyAllocation(&destroy);
     throw;
   }

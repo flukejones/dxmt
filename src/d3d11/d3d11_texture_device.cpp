@@ -417,33 +417,18 @@ HRESULT CreateDeviceTextureInternal(MTLD3D11Device *pDevice,
     }
     runtimeData.mutex_handle = keyed_mutex ? keyed_mutex->globalHandle() : 0;
 
-    D3DKMT_CREATEALLOCATION create = {};
-    create.hDevice = pDevice->GetLocalD3DKMT();
-    create.pPrivateRuntimeData = &runtimeData;
-    create.PrivateRuntimeDataSize = sizeof(runtimeData);
-    create.Flags.StandardAllocation = 1;
-    create.NumAllocations = 1;
-    D3DDDI_ALLOCATIONINFO2 allocationInfo = {};
-    create.pAllocationInfo2 = &allocationInfo;
-    D3DKMT_CREATESTANDARDALLOCATION standardAllocation = {};
-    create.pStandardAllocation = &standardAllocation;
-    standardAllocation.Type = D3DKMT_STANDARDALLOCATIONTYPE_EXISTINGHEAP;
-    create.Flags.ExistingSysMem = 1;
-    D3DDDI_ALLOCATIONINFO systemMem;
-    allocationInfo.pSystemMem = &systemMem;
-    create.Flags.CreateResource = 1;
-    create.Flags.CreateShared = 1;
-    create.Flags.NtSecuritySharing = !!(finalDesc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_NTHANDLE);
-    if (D3DKMTCreateAllocation2(&create)) {
-      ERR("DeviceTexture: Failed to create D3DKMT for shared texture");
-      return E_FAIL;
-    }
+    D3DKMT_HANDLE resource = 0, global = 0;
+    auto status = CreateSharedAllocation(
+        pDevice->GetLocalD3DKMT(), std::as_bytes(std::span{&runtimeData, 1}),
+        !!(finalDesc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_NTHANDLE), resource, global
+    );
+    if (FAILED(status))
+      return status;
 
     initialize(std::move(allocation));
     initializer.wait(initializer.flushToWait());
     *ppTexture = reinterpret_cast<typename tag::COM_IMPL *>(
-        ref(new DeviceTexture<tag>(&finalDesc, std::move(texture), create.hResource,
-                                   create.hGlobalShare, std::move(keyed_mutex), pDevice))
+        ref(new DeviceTexture<tag>(&finalDesc, std::move(texture), resource, global, std::move(keyed_mutex), pDevice))
     );
     return S_OK;
   }

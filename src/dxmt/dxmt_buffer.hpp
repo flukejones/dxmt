@@ -169,6 +169,7 @@ private:
   uint32_t suballocation_count_ = 1;
 
   void * placed_buffer = nullptr;
+  std::uintptr_t shared_mapping_ = 0;
 };
 
 class Buffer {
@@ -185,6 +186,10 @@ public:
 
   Rc<BufferAllocation> allocate(Flags<BufferAllocationFlag> flags);
   Rc<BufferAllocation> allocate(Flags<BufferAllocationFlag> flags, WMT::Heap heap, uint64_t heap_offset);
+#ifdef _WIN32
+  // Consumes a mapping covering length rounded to 64 KiB; GPU references retain its mapped view.
+  Rc<BufferAllocation> allocateShared(std::uintptr_t mapping);
+#endif
 
   Rc<BufferAllocation> rename(Rc<BufferAllocation> &&newAllocation);
 

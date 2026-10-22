@@ -457,7 +457,7 @@ public:
 
   HRESULT STDMETHODCALLTYPE
   OpenSharedResource(HANDLE hResource, REFIID ReturnedInterface, void **ppResource) override {
-    return ImportSharedTexture(this, hResource, ReturnedInterface, ppResource);
+    return ImportSharedResource(this, hResource, ReturnedInterface, ppResource);
   }
 
   HRESULT STDMETHODCALLTYPE
@@ -776,13 +776,13 @@ public:
 
   HRESULT STDMETHODCALLTYPE
   OpenSharedResource1(HANDLE hResource, REFIID ReturnedInterface, void **ppResource) override {
-    return ImportSharedTextureFromNtHandle(this, hResource, ReturnedInterface, ppResource);
+    return ImportSharedResourceFromNtHandle(this, hResource, ReturnedInterface, ppResource);
   }
 
   HRESULT STDMETHODCALLTYPE
   OpenSharedResourceByName(LPCWSTR lpName, DWORD dwDesiredAccess, REFIID ReturnedInterface, void **ppResource)
       override {
-    return ImportSharedTextureByName(this, lpName, dwDesiredAccess, ReturnedInterface, ppResource);
+    return ImportSharedResourceByName(this, lpName, dwDesiredAccess, ReturnedInterface, ppResource);
   }
 
   void STDMETHODCALLTYPE

@@ -18,12 +18,16 @@
 
 #include "dxmt_buffer.hpp"
 #include "dxmt_format.hpp"
+#include "log/log.hpp"
 #include "thread.hpp"
 #include "util_likely.hpp"
 #include "util_math.hpp"
 #include "wsi_platform.hpp"
 #include <cassert>
 #include <mutex>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace dxmt {
 
@@ -72,6 +76,14 @@ BufferAllocation::BufferAllocation(
 
 void
 BufferAllocation::free() {
+#ifdef _WIN32
+  if (shared_mapping_) {
+    cached_view_.clear();
+    obj_ = nullptr;
+    UnmapViewOfFile(mappedMemory_);
+    CloseHandle(reinterpret_cast<HANDLE>(shared_mapping_));
+  }
+#endif
   if (placed_buffer) {
     wsi::aligned_free(placed_buffer);
     placed_buffer = nullptr;
@@ -206,6 +218,36 @@ Buffer::allocate(Flags<BufferAllocationFlag> flags, WMT::Heap heap, uint64_t hea
   flags.set(BufferAllocationFlag::AllocatedOnHeap);
   return new BufferAllocation(device_, info, flags, heap, heap_offset);
 };
+
+#ifdef _WIN32
+Rc<BufferAllocation>
+Buffer::allocateShared(std::uintptr_t mapping) {
+  auto handle = reinterpret_cast<HANDLE>(mapping);
+  uint64_t mapped_length = align(length_, 65536);
+  auto memory = MapViewOfFile(handle, FILE_MAP_ALL_ACCESS, 0, 0, mapped_length);
+  if (!memory) {
+    ERR("MapViewOfFile for shared buffer failed: ", GetLastError());
+    CloseHandle(handle);
+    return {};
+  }
+  WMTBufferInfo info;
+  info.memory.set(memory);
+  info.length = mapped_length;
+  info.options = WMTResourceHazardTrackingModeUntracked;
+  Rc<BufferAllocation> allocation;
+  try {
+    allocation = new BufferAllocation(device_, info, {});
+  } catch (...) {
+    UnmapViewOfFile(memory);
+    CloseHandle(handle);
+    throw;
+  }
+  allocation->shared_mapping_ = mapping;
+  if (!allocation->buffer())
+    return {};
+  return allocation;
+}
+#endif
 
 Rc<BufferAllocation>
 Buffer::rename(Rc<BufferAllocation> &&newAllocation) {

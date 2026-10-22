@@ -34,6 +34,9 @@ struct BufferViewInfo {
 };
 
 class D3D11Buffer : public TResourceBase<tag_buffer> {
+  friend HRESULT
+  ImportSharedBuffer(MTLD3D11Device *, const SharedResourceData &, D3DKMT_HANDLE, D3DKMT_HANDLE, REFIID, void **);
+
 private:
 #ifdef DXMT_DEBUG
   std::string debug_name;
@@ -42,6 +45,8 @@ private:
   bool allow_raw_view;
 
   Rc<DynamicBuffer> dynamic_;
+  D3DKMT_HANDLE local_kmt_ = 0;
+  D3DKMT_HANDLE global_kmt_ = 0;
 
   using SRVBase = TResourceViewBase<tag_shader_resource_view<D3D11Buffer>>;
 
@@ -80,6 +85,36 @@ private:
   };
 
 public:
+  // Shared resources keep one allocation; buffer renaming would detach other processes.
+  D3D11Buffer(
+      const D3D11_BUFFER_DESC &desc, Rc<Buffer> &&buffer, D3DKMT_HANDLE local, D3DKMT_HANDLE global,
+      MTLD3D11Device *device
+  ) :
+      TResourceBase<tag_buffer>(desc, device),
+      structured(false),
+      allow_raw_view(false),
+      local_kmt_(local),
+      global_kmt_(global) {
+    buffer_ = std::move(buffer);
+  }
+
+  ~D3D11Buffer() {
+    if (local_kmt_) {
+      D3DKMT_DESTROYALLOCATION destroy = {};
+      destroy.hDevice = m_parent->GetLocalD3DKMT();
+      destroy.hResource = local_kmt_;
+      D3DKMTDestroyAllocation(&destroy);
+    }
+  }
+
+  HRESULT
+  GetSharedHandle(HANDLE *handle) override {
+    if (!handle || !global_kmt_)
+      return E_INVALIDARG;
+    *handle = reinterpret_cast<HANDLE>(global_kmt_);
+    return S_OK;
+  }
+
   D3D11Buffer(const tag_buffer::DESC1 *pDesc, const D3D11_SUBRESOURCE_DATA *pInitialData, MTLD3D11Device *device) :
       TResourceBase<tag_buffer>(*pDesc, device) {
     buffer_ = new Buffer(pDesc->ByteWidth, device->GetMTLDevice());
@@ -309,11 +344,116 @@ public:
   }
 };
 
+static bool
+IsSharedConstantBuffer(const D3D11_BUFFER_DESC &desc) {
+  return desc.ByteWidth && desc.ByteWidth <= D3D11_REQ_CONSTANT_BUFFER_ELEMENT_COUNT * 16 && !(desc.ByteWidth % 16) &&
+         desc.Usage == D3D11_USAGE_DEFAULT && desc.BindFlags == D3D11_BIND_CONSTANT_BUFFER && !desc.CPUAccessFlags &&
+         desc.MiscFlags == D3D11_RESOURCE_MISC_SHARED && !desc.StructureByteStride;
+}
+
+static HRESULT
+CreateSharedConstantBuffer(
+    MTLD3D11Device *device, const D3D11_BUFFER_DESC &desc, const D3D11_SUBRESOURCE_DATA *initial, ID3D11Buffer **output
+) {
+  if (!IsSharedConstantBuffer(desc))
+    return DXGI_ERROR_UNSUPPORTED;
+  if (!output)
+    return S_FALSE;
+#ifdef _WIN32
+  if (!(device->GetLocalD3DKMT() & 0xc0000000))
+    return E_FAIL;
+
+  SharedResourceData data = {};
+  MakeUniqueSharedName(data.mach_port_name);
+  data.dimension = D3D11_RESOURCE_DIMENSION_BUFFER;
+  data.desc.buffer = desc;
+  auto buffer = Rc(new Buffer(desc.ByteWidth, device->GetMTLDevice()));
+  auto mapping = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, 65536, data.mach_port_name);
+  if (!mapping)
+    return HRESULT_FROM_WIN32(GetLastError());
+  if (GetLastError() == ERROR_ALREADY_EXISTS) {
+    CloseHandle(mapping);
+    return E_FAIL;
+  }
+  auto allocation = buffer->allocateShared(reinterpret_cast<std::uintptr_t>(mapping));
+  if (!allocation)
+    return E_OUTOFMEMORY;
+  if (initial)
+    allocation->updateContents(0, initial->pSysMem, desc.ByteWidth);
+  buffer->rename(std::move(allocation));
+
+  D3DKMT_CREATEALLOCATION create = {};
+  create.hDevice = device->GetLocalD3DKMT();
+  create.pPrivateRuntimeData = &data;
+  create.PrivateRuntimeDataSize = sizeof(data);
+  create.Flags.StandardAllocation = 1;
+  create.NumAllocations = 1;
+  D3DDDI_ALLOCATIONINFO2 allocation_info = {};
+  create.pAllocationInfo2 = &allocation_info;
+  D3DKMT_CREATESTANDARDALLOCATION standard = {};
+  create.pStandardAllocation = &standard;
+  standard.Type = D3DKMT_STANDARDALLOCATIONTYPE_EXISTINGHEAP;
+  create.Flags.ExistingSysMem = 1;
+  D3DDDI_ALLOCATIONINFO system_memory = {};
+  allocation_info.pSystemMem = &system_memory;
+  create.Flags.CreateResource = 1;
+  create.Flags.CreateShared = 1;
+  auto status = D3DKMTCreateAllocation2(&create);
+  if (status) {
+    ERR("Shared buffer allocation failed: ", str::format("0x", std::hex, status));
+    return E_FAIL;
+  }
+  try {
+    *output = reinterpret_cast<ID3D11Buffer *>(
+        ref(new D3D11Buffer(desc, std::move(buffer), create.hResource, create.hGlobalShare, device))
+    );
+  } catch (...) {
+    D3DKMT_DESTROYALLOCATION destroy = {};
+    destroy.hDevice = device->GetLocalD3DKMT();
+    destroy.hResource = create.hResource;
+    D3DKMTDestroyAllocation(&destroy);
+    throw;
+  }
+  return S_OK;
+#else
+  return DXGI_ERROR_UNSUPPORTED;
+#endif
+}
+
+HRESULT
+ImportSharedBuffer(
+    MTLD3D11Device *device, const SharedResourceData &data, D3DKMT_HANDLE local, D3DKMT_HANDLE global, REFIID riid,
+    void **output
+) {
+  if (!IsSharedConstantBuffer(data.desc.buffer) || !memchr(data.mach_port_name, 0, sizeof(data.mach_port_name)))
+    return E_INVALIDARG;
+#ifdef _WIN32
+  auto buffer = Rc(new Buffer(data.desc.buffer.ByteWidth, device->GetMTLDevice()));
+  auto mapping = OpenFileMappingA(FILE_MAP_ALL_ACCESS, FALSE, data.mach_port_name);
+  if (!mapping)
+    return HRESULT_FROM_WIN32(GetLastError());
+  auto allocation = buffer->allocateShared(reinterpret_cast<std::uintptr_t>(mapping));
+  if (!allocation)
+    return E_OUTOFMEMORY;
+  buffer->rename(std::move(allocation));
+  Com<D3D11Buffer> imported = ref(new D3D11Buffer(data.desc.buffer, std::move(buffer), 0, global, device));
+  auto result = imported->QueryInterface(riid, output);
+  if (SUCCEEDED(result))
+    imported->local_kmt_ = local;
+  return result;
+#else
+  return DXGI_ERROR_UNSUPPORTED;
+#endif
+}
+
 HRESULT
 CreateBuffer(
     MTLD3D11Device *pDevice, const D3D11_BUFFER_DESC *pDesc, const D3D11_SUBRESOURCE_DATA *pInitialData,
     ID3D11Buffer **ppBuffer
 ) {
+  if (pDesc->MiscFlags &
+      (D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX))
+    return CreateSharedConstantBuffer(pDevice, *pDesc, pInitialData, ppBuffer);
   *ppBuffer = reinterpret_cast<ID3D11Buffer *>(ref(new D3D11Buffer(pDesc, pInitialData, pDevice)));
   return S_OK;
 }

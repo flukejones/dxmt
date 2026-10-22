@@ -495,6 +495,18 @@ protected:
 
 #pragma region Resource Factory
 
+struct SharedResourceData {
+  char mach_port_name[54];
+  D3D11_RESOURCE_DIMENSION dimension;
+  union {
+    D3D11_BUFFER_DESC buffer;
+    D3D11_TEXTURE1D_DESC desc1d;
+    D3D11_TEXTURE2D_DESC1 desc2d;
+    D3D11_TEXTURE3D_DESC1 desc3d;
+  } desc;
+  D3DKMT_HANDLE mutex_handle;
+};
+
 inline void MakeUniqueSharedName(char (&out)[54]) {
     std::random_device rd;
     std::mt19937_64 gen(rd());
@@ -546,12 +558,17 @@ HRESULT CreateDeviceTexture3D(MTLD3D11Device *pDevice,
                               const D3D11_SUBRESOURCE_DATA *pInitialData,
                               ID3D11Texture3D1 **ppTexture);
 
-HRESULT ImportSharedTexture(MTLD3D11Device *pDevice, HANDLE hResource, REFIID riid, void **ppTexture);
+HRESULT ImportSharedResource(MTLD3D11Device *pDevice, HANDLE hResource, REFIID riid, void **ppResource);
 
-HRESULT ImportSharedTextureFromNtHandle(MTLD3D11Device *pDevice, HANDLE hResource, REFIID riid, void **ppTexture);
+HRESULT ImportSharedResourceFromNtHandle(MTLD3D11Device *pDevice, HANDLE hResource, REFIID riid, void **ppResource);
 
-HRESULT ImportSharedTextureByName(
-    MTLD3D11Device *pDevice, LPCWSTR lpName, DWORD dwDesiredAccess, REFIID riid, void **ppTexture
+HRESULT ImportSharedResourceByName(
+    MTLD3D11Device *pDevice, LPCWSTR lpName, DWORD dwDesiredAccess, REFIID riid, void **ppResource
+);
+
+HRESULT ImportSharedBuffer(
+    MTLD3D11Device *pDevice, const SharedResourceData &data, D3DKMT_HANDLE local, D3DKMT_HANDLE global, REFIID riid,
+    void **ppResource
 );
 
 HRESULT ImportMTLTexture2D(

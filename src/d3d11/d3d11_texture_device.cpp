@@ -343,17 +343,6 @@ public:
   float GetMinLOD() override { return min_lod; }
 };
 
-struct SharedResourceData {
-  char mach_port_name[54];
-  D3D11_RESOURCE_DIMENSION dimension;
-  union {
-    D3D11_TEXTURE1D_DESC desc1d;
-    D3D11_TEXTURE2D_DESC1 desc2d;
-    D3D11_TEXTURE3D_DESC1 desc3d;
-  } desc;
-  D3DKMT_HANDLE mutex_handle;
-};
-
 template <typename tag>
 HRESULT CreateDeviceTextureInternal(MTLD3D11Device *pDevice,
                                     const typename tag::DESC1 *pDesc,
@@ -581,7 +570,7 @@ ImportMTLTexture2D(
 }
 
 HRESULT
-ImportSharedTexture(MTLD3D11Device *pDevice, HANDLE hResource, REFIID riid, void **ppTexture) {
+ImportSharedResource(MTLD3D11Device *pDevice, HANDLE hResource, REFIID riid, void **ppTexture) {
   InitReturnPtr(ppTexture);
 
   if (!(reinterpret_cast<uintptr_t>(hResource) & 0xc0000000)) {
@@ -627,6 +616,12 @@ ImportSharedTexture(MTLD3D11Device *pDevice, HANDLE hResource, REFIID riid, void
   D3DKMT_DESTROYALLOCATION destroy = {};
   destroy.hDevice = pDevice->GetLocalD3DKMT();
   destroy.hResource = open.hResource;
+  if (runtimeData.dimension == D3D11_RESOURCE_DIMENSION_BUFFER) {
+    auto result = ImportSharedBuffer(pDevice, runtimeData, open.hResource, query.hGlobalShare, riid, ppTexture);
+    if (FAILED(result))
+      D3DKMTDestroyAllocation(&destroy);
+    return result;
+  }
   D3DKMTDestroyAllocation(&destroy);
 
   mach_port_t mach_port;
@@ -656,7 +651,7 @@ ImportSharedTexture(MTLD3D11Device *pDevice, HANDLE hResource, REFIID riid, void
 }
 
 HRESULT
-ImportSharedTextureFromNtHandle(MTLD3D11Device *pDevice, HANDLE hResource, REFIID riid, void **ppTexture) {
+ImportSharedResourceFromNtHandle(MTLD3D11Device *pDevice, HANDLE hResource, REFIID riid, void **ppTexture) {
   InitReturnPtr(ppTexture);
 
   if (reinterpret_cast<uintptr_t>(hResource) & 0xc0000000) {
@@ -748,7 +743,7 @@ ImportSharedTextureFromNtHandle(MTLD3D11Device *pDevice, HANDLE hResource, REFII
 }
 
 HRESULT
-ImportSharedTextureByName(
+ImportSharedResourceByName(
     MTLD3D11Device *pDevice, LPCWSTR lpName, DWORD dwDesiredAccess, REFIID riid, void **ppTexture
 ) {
   D3DKMT_OPENNTHANDLEFROMNAME openFromName = {};
@@ -777,7 +772,7 @@ ImportSharedTextureByName(
     return E_INVALIDARG;
   }
 
-  HRESULT res = ImportSharedTextureFromNtHandle(pDevice, openFromName.hNtHandle, riid, ppTexture);
+  HRESULT res = ImportSharedResourceFromNtHandle(pDevice, openFromName.hNtHandle, riid, ppTexture);
   CloseHandle(openFromName.hNtHandle);
   return res;
 }

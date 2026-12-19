@@ -2150,4 +2150,6 @@ WINEMETAL_API void MTLTexture_getBytes(
 
 WINEMETAL_API void MTLTexture_getInfo(obj_handle_t texture, struct WMTTextureInfo *info);
 
+WINEMETAL_API mach_port_t MTLTexture_newSharedTextureMachPort(obj_handle_t texture);
+
 #endif

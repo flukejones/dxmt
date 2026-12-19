@@ -294,6 +294,11 @@ struct unixcall_mtlsharedevent_createmachport {
   uint32_t ret_mach_port;
 };
 
+struct unixcall_mtltexture_newsharedtexturemachport {
+  obj_handle_t texture;
+  uint32_t ret_mach_port;
+};
+
 struct unixcall_mtldevice_newsharedeventwithmachport {
   obj_handle_t device;
   uint32_t mach_port;

@@ -517,11 +517,16 @@ ImportMTLTexture2D(
   if (FAILED(CreateMTLTextureDescriptor(pDevice, pDesc, &finalDesc, &expectedInfo)))
     return E_INVALIDARG;
 
-  if (finalDesc.MiscFlags & (D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE |
-                             D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX | D3D11_RESOURCE_MISC_TILED))
+  if (finalDesc.MiscFlags & D3D11_RESOURCE_MISC_TILED)
     return E_INVALIDARG;
   if (finalDesc.Usage != D3D11_USAGE_DEFAULT)
     return E_INVALIDARG;
+  bool shared = finalDesc.MiscFlags & (D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE |
+                                       D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX);
+  if (shared && !(pDevice->GetLocalD3DKMT() & 0xc0000000)) {
+    ERR("ImportMTLTexture2D: Invalid device handle");
+    return E_FAIL;
+  }
 
   // WMT::Reference(obj_handle_t) takes ownership without retaining, so bump the refcount first
   NSObject_retain(mtlTexture);
@@ -544,13 +549,53 @@ ImportMTLTexture2D(
     return E_INVALIDARG;
   }
 
+  if (!shared) {
+    auto texture = Rc<Texture>(new Texture(mtlInfo, pDevice->GetMTLDevice()));
+    auto allocation = texture->adopt(std::move(mtlRef), mtlInfo);
+    if (!allocation)
+      return E_FAIL;
+    texture->rename(std::move(allocation));
+    Com<DeviceTexture<tag_texture_2d>> device_texture =
+        ref(new DeviceTexture<tag_texture_2d>(&finalDesc, std::move(texture), pDevice));
+    return device_texture->QueryInterface(__uuidof(ID3D11Texture2D), (void **)ppTexture2D);
+  }
+
+  // Published like CreateDeviceTextureInternal's shared textures, so other processes open it the same way.
+  mtlInfo.mach_port = mtlRef.newSharedTextureMachPort();
+  if (!mtlInfo.mach_port) {
+    ERR("ImportMTLTexture2D: texture is not shareable");
+    return E_INVALIDARG;
+  }
+  SharedResourceData runtimeData;
+  MakeUniqueSharedName(runtimeData.mach_port_name);
+  if (!WMTBootstrapRegister(runtimeData.mach_port_name, mtlInfo.mach_port)) {
+    ERR("ImportMTLTexture2D: Failed to register mach port for shared texture");
+    return E_FAIL;
+  }
+  runtimeData.dimension = tag_texture_2d::dimension;
+  memcpy(&runtimeData.desc, pDesc, sizeof(D3D11_TEXTURE2D_DESC1));
+
+  Rc<KeyedMutex> keyed_mutex = {};
+  if (finalDesc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX)
+    keyed_mutex = KeyedMutex::create(pDevice->GetMTLDevice());
+  runtimeData.mutex_handle = keyed_mutex ? keyed_mutex->globalHandle() : 0;
+
+  D3DKMT_HANDLE resource = 0, global = 0;
+  HRESULT status = CreateSharedAllocation(
+      pDevice->GetLocalD3DKMT(), std::as_bytes(std::span{&runtimeData, 1}),
+      !!(finalDesc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_NTHANDLE), resource, global
+  );
+  if (FAILED(status))
+    return status;
+
   auto texture = Rc<Texture>(new Texture(mtlInfo, pDevice->GetMTLDevice()));
   auto allocation = texture->adopt(std::move(mtlRef), mtlInfo);
   if (!allocation)
     return E_FAIL;
   texture->rename(std::move(allocation));
-  Com<DeviceTexture<tag_texture_2d>> device_texture =
-      ref(new DeviceTexture<tag_texture_2d>(&finalDesc, std::move(texture), pDevice));
+  Com<DeviceTexture<tag_texture_2d>> device_texture = ref(new DeviceTexture<tag_texture_2d>(
+      &finalDesc, std::move(texture), resource, global, std::move(keyed_mutex), pDevice
+  ));
   return device_texture->QueryInterface(__uuidof(ID3D11Texture2D), (void **)ppTexture2D);
 }
 

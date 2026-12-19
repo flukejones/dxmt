@@ -2748,6 +2748,16 @@ _MTLDevice_newSharedTexture(void *obj) {
   return STATUS_SUCCESS;
 }
 
+static NTSTATUS
+_MTLTexture_newSharedTextureMachPort(void *obj) {
+  struct unixcall_mtltexture_newsharedtexturemachport *params = obj;
+  id<MTLTexture> texture = (id<MTLTexture>)params->texture;
+  MTLSharedTextureHandle *handle = [texture newSharedTextureHandle];
+  params->ret_mach_port = handle ? [handle createMachPort] : 0;
+  [handle release];
+  return STATUS_SUCCESS;
+}
+
 /* Private API to register a mach port with the bootstrap server */
 extern kern_return_t bootstrap_register2(mach_port_t bp, name_t service_name, mach_port_t sp, int flags);
 
@@ -3340,6 +3350,7 @@ const void *__wine_unix_call_funcs[] = {
     &_MTLDevice_newLibraryWithSource,
     &_MTLTexture_getBytes,
     &_MTLTexture_getInfo,
+    &_MTLTexture_newSharedTextureMachPort,
 };
 
 #ifndef DXMT_NATIVE
@@ -3491,5 +3502,6 @@ const void *__wine_unix_call_wow64_funcs[] = {
     &_MTLDevice_newLibraryWithSource,
     &_MTLTexture_getBytes,
     &_MTLTexture_getInfo,
+    &_MTLTexture_newSharedTextureMachPort,
 };
 #endif

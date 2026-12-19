@@ -1339,3 +1339,12 @@ MTLTexture_getInfo(obj_handle_t texture, struct WMTTextureInfo *info) {
   WMT_MEMPTR_SET(params.arg, info);
   UNIX_CALL(146, &params);
 }
+
+WINEMETAL_API mach_port_t
+MTLTexture_newSharedTextureMachPort(obj_handle_t texture) {
+  struct unixcall_mtltexture_newsharedtexturemachport params;
+  params.texture = texture;
+  params.ret_mach_port = 0;
+  UNIX_CALL(147, &params);
+  return params.ret_mach_port;
+}

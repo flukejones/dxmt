@@ -287,6 +287,12 @@ public:
   getInfo(WMTTextureInfo &info) {
     MTLTexture_getInfo(handle, &info);
   }
+
+  // Returns 0 unless the texture was created shareable; the caller owns the send right.
+  mach_port_t
+  newSharedTextureMachPort() {
+    return MTLTexture_newSharedTextureMachPort(handle);
+  }
 };
 
 class Buffer : public Resource {
